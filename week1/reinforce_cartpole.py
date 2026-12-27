@@ -20,7 +20,6 @@ try:
 except ImportError:  # plotting is optional
     plt = None
 
-
 class Policy(nn.Module):
     """Maps a 4-d CartPole state to logits over the 2 actions."""
 
@@ -34,21 +33,21 @@ class Policy(nn.Module):
     def forward(self, obs):
         return torch.distributions.Categorical(logits=self.net(obs))
 
-
 def run_episode(env, policy):
-    """Plays one episode; returns per-step log-probs and rewards."""
+    """Plays one episode; returns per-step log-probs, rewards and visited states."""
     obs, _ = env.reset()
-    log_probs, rewards = [], []
+    log_probs, rewards, states = [], [], []
     done = False
     while not done:
+        states.append(obs)
         dist = policy(torch.as_tensor(obs, dtype=torch.float32))
         action = dist.sample()
         log_probs.append(dist.log_prob(action))
         obs, reward, terminated, truncated, _ = env.step(action.item())
         rewards.append(reward)
         done = terminated or truncated
-    return torch.stack(log_probs), rewards
-
+    states = torch.as_tensor(np.array(states), dtype=torch.float32)
+    return torch.stack(log_probs), rewards, states
 
 def discounted_returns(rewards, gamma):
     """G_t = r_t + gamma * r_{t+1} + gamma^2 * r_{t+2} + ..."""
@@ -57,7 +56,6 @@ def discounted_returns(rewards, gamma):
         g = r + gamma * g
         returns.append(g)
     return torch.tensor(returns[::-1], dtype=torch.float32)
-
 
 def main():
     p = argparse.ArgumentParser()
@@ -75,18 +73,28 @@ def main():
     policy = Policy()
     opt = torch.optim.Adam(policy.parameters(), lr=args.lr)
 
-    # TODO 2 (baseline): create a value network V(s) and its own optimiser here.
+    # TODO 2 (baseline): value network V(s) and its own optimiser.
+    value_net = nn.Sequential(
+        nn.Linear(4, 64), nn.Tanh(),
+        nn.Linear(64, 1),
+    )
+    value_opt = torch.optim.Adam(value_net.parameters(), lr=args.lr)
 
     lengths = []
     for ep in range(args.episodes):
-        log_probs, rewards = run_episode(env, policy)
+        log_probs, rewards, states = run_episode(env, policy)
         returns = discounted_returns(rewards, args.gamma)
 
         if args.baseline:
-            # TODO 1: replace this line with advantages = returns - V(s_t).
-            #         You will need run_episode to also return the visited states.
-            # TODO 3: fit V(s) to the returns with an MSE loss each episode.
-            raise NotImplementedError("Finish TODOs 1-3 to enable --baseline")
+            # TODO 1: advantages = returns - V(s_t)
+            with torch.no_grad():
+                advantages = returns - value_net(states).squeeze()
+
+            # TODO 3: fit V(s) to the returns with an MSE loss
+            value_loss = ((value_net(states).squeeze() - returns) ** 2).mean()
+            value_opt.zero_grad()
+            value_loss.backward()
+            value_opt.step()
         else:
             # Normalising returns is a crude baseline; try removing it and compare.
             advantages = (returns - returns.mean()) / (returns.std() + 1e-8)
@@ -101,6 +109,10 @@ def main():
         if (ep + 1) % 50 == 0:
             print(f"episode {ep + 1:4d}  mean length (last 50): {np.mean(lengths[-50:]):6.1f}")
 
+    # Save this run's episode lengths so all six runs can be plotted together.
+    name = "baseline" if args.baseline else "vanilla"
+    np.save(f"lengths_{name}_seed{args.seed}.npy", np.array(lengths))
+
     if plt is not None:
         plt.plot(lengths, alpha=0.4, label="episode length")
         smooth = np.convolve(lengths, np.ones(20) / 20, mode="valid")
@@ -111,7 +123,6 @@ def main():
         plt.title("REINFORCE on CartPole-v1" + (" + baseline" if args.baseline else ""))
         plt.savefig("cartpole_curve.png", dpi=120, bbox_inches="tight")
         print("saved cartpole_curve.png")
-
 
 if __name__ == "__main__":
     main()
