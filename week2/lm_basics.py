@@ -74,7 +74,18 @@ def completion_logprobs(model, prompt_ids, completion_ids):
     Don't wrap this in torch.no_grad(). In week 3 you backpropagate through it. The caller
     here does that when it only wants numbers.
     """
-    raise NotImplementedError("Finish the TODO in completion_logprobs")
+    # 1. One sequence, one forward pass, with a batch dimension: (1, T)
+    input_ids = torch.cat([prompt_ids, completion_ids]).unsqueeze(0)
+    logits = model(input_ids).logits[0]  # (T, vocab)
+
+    # 2. Positions len(prompt)-1 ... T-2 predict the completion's tokens
+    P = len(prompt_ids)
+    T = input_ids.shape[1]
+    logits = logits[P - 1 : T - 1]  # (len(completion), vocab)
+
+    # 3. log_softmax in float32, then the log-prob of the token that actually came next
+    logp = F.log_softmax(logits.float(), dim=-1)
+    return torch.gather(logp, 1, completion_ids.unsqueeze(1)).squeeze(1)
 
 
 def main():
